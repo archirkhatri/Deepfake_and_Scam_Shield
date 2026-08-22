@@ -21,3 +21,6 @@ backend/**/__pycache__/
 # OS
 .DS_Store
 Thumbs.db
+# Local database and audit logs
+backend/*.db
+shieldai_audit.txt

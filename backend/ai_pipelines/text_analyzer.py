@@ -3,15 +3,39 @@ import re
 
 logger = logging.getLogger(__name__)
 
+# Lazily loaded AI model
+_text_pipeline = None
+
+
+def get_pipeline():
+    global _text_pipeline
+
+    if _text_pipeline is None:
+        try:
+            from transformers import pipeline
+
+            _text_pipeline = pipeline(
+                "text-classification",
+                model="distilbert-base-uncased-finetuned-sst-2-english"
+            )
+
+        except Exception as e:
+            logger.error(f"Failed to load text pipeline: {e}")
+            return None
+
+    return _text_pipeline
+
 
 def analyze(text: str) -> dict:
     """
-    Scam-risk analyzer for messages, SMS, emails and chat content.
+    Analyze text/SMS content for phishing and scam indicators.
 
-    Returns:
-        risk_score: 0-100
-        category: Safe / Suspicious / High Risk
-        evidence: list of reasons
+    The system combines:
+    1. AI sentiment signal
+    2. Urgency/threat detection
+    3. Account/security detection
+    4. Credential/payment requests
+    5. Suspicious link language
     """
 
     if not text or not text.strip():
@@ -23,56 +47,29 @@ def analyze(text: str) -> dict:
 
     text_lower = text.lower()
 
-    risk_score = 0
     evidence = []
 
     # ---------------------------------------------------------
-    # 1. MONEY / PAYMENT REQUESTS
+    # BASE SCORE
     # ---------------------------------------------------------
 
-    money_patterns = [
-        r"pay\s+(?:₹|rs\.?|inr)?\s*\d+",
-        r"₹\s*\d+",
-        r"rs\.?\s*\d+",
-        r"registration\s+fee",
-        r"processing\s+fee",
-        r"pay\s+.*fee",
-        r"send\s+money",
-        r"transfer\s+money",
-        r"make\s+a\s+payment",
-        r"deposit\s+money",
-        r"advance\s+payment",
-        r"payment\s+required",
-    ]
-
-    money_matches = []
-
-    for pattern in money_patterns:
-        if re.search(pattern, text_lower):
-            money_matches.append(pattern)
-
-    if money_matches:
-        risk_score += 30
-        evidence.append(
-            "Message requests money or an upfront payment."
-        )
+    risk_score = 10.0
 
     # ---------------------------------------------------------
-    # 2. URGENCY / PRESSURE
+    # 1. URGENCY / PRESSURE
     # ---------------------------------------------------------
 
     urgency_keywords = [
         "urgent",
         "immediately",
-        "act now",
-        "hurry",
         "right now",
-        "limited time",
-        "expires today",
-        "last chance",
-        "within 24 hours",
-        "do not delay",
+        "act now",
         "as soon as possible",
+        "within 24 hours",
+        "today",
+        "limited time",
+        "don't delay",
+        "do not delay"
     ]
 
     urgency_matches = [
@@ -81,160 +78,29 @@ def analyze(text: str) -> dict:
     ]
 
     if urgency_matches:
-        risk_score += min(20, len(urgency_matches) * 7)
+        risk_score += min(25.0, len(urgency_matches) * 8.0)
 
         evidence.append(
-            f"Creates urgency or pressure: {', '.join(urgency_matches)}."
+            f"Creates urgency or pressure: "
+            f"{', '.join(urgency_matches)}."
         )
 
     # ---------------------------------------------------------
-    # 3. JOB SCAM INDICATORS
-    # ---------------------------------------------------------
-
-    job_keywords = [
-        "work-from-home",
-        "work from home",
-        "job offer",
-        "job opportunity",
-        "shortlisted",
-        "selected for the position",
-        "employment opportunity",
-        "salary",
-        "monthly salary",
-        "registration fee",
-        "joining fee",
-        "hr on whatsapp",
-    ]
-
-    job_matches = [
-        word for word in job_keywords
-        if word in text_lower
-    ]
-
-    if job_matches:
-        risk_score += min(25, len(job_matches) * 8)
-
-        evidence.append(
-            "Contains potential fake-job indicators."
-        )
-
-    # ---------------------------------------------------------
-    # 4. PRIZE / REWARD / LOTTERY SCAMS
-    # ---------------------------------------------------------
-
-    reward_keywords = [
-        "you won",
-        "you have won",
-        "winner",
-        "congratulations",
-        "prize",
-        "lottery",
-        "reward",
-        "cash prize",
-        "free money",
-        "claim your",
-        "jackpot",
-    ]
-
-    reward_matches = [
-        word for word in reward_keywords
-        if word in text_lower
-    ]
-
-    if reward_matches:
-        risk_score += min(25, len(reward_matches) * 7)
-
-        evidence.append(
-            "Contains prize, reward, or unexpected-money language."
-        )
-
-    # ---------------------------------------------------------
-    # 5. ACCOUNT / LOGIN / PASSWORD SCAMS
-    # ---------------------------------------------------------
-
-    security_keywords = [
-        "password",
-        "login",
-        "verify your account",
-        "verify account",
-        "account suspended",
-        "account blocked",
-        "account locked",
-        "kyc",
-        "otp",
-        "one-time password",
-        "security verification",
-        "confirm your identity",
-    ]
-
-    security_matches = [
-        word for word in security_keywords
-        if word in text_lower
-    ]
-
-    if security_matches:
-        risk_score += min(30, len(security_matches) * 8)
-
-        evidence.append(
-            "Requests or pressures the user about account/security information."
-        )
-
-    # ---------------------------------------------------------
-    # 6. WHATSAPP / TELEGRAM / UNKNOWN CONTACT
-    # ---------------------------------------------------------
-
-    contact_keywords = [
-        "contact hr on whatsapp",
-        "whatsapp immediately",
-        "message me on whatsapp",
-        "contact me on whatsapp",
-        "telegram",
-        "contact this number",
-        "call this number",
-    ]
-
-    contact_matches = [
-        word for word in contact_keywords
-        if word in text_lower
-    ]
-
-    if contact_matches:
-        risk_score += 15
-
-        evidence.append(
-            "Directs the user to communicate through an external messaging/contact channel."
-        )
-
-    # ---------------------------------------------------------
-    # 7. SUSPICIOUS LINKS
-    # ---------------------------------------------------------
-
-    urls = re.findall(
-        r"(https?://[^\s]+|www\.[^\s]+)",
-        text_lower
-    )
-
-    if urls:
-        risk_score += 15
-
-        evidence.append(
-            f"Contains a link that should be verified before opening: {urls[0]}"
-        )
-
-    # ---------------------------------------------------------
-    # 8. THREATS / FEAR
+    # 2. THREATS / ACCOUNT CONSEQUENCES
     # ---------------------------------------------------------
 
     threat_keywords = [
-        "account will be closed",
-        "account will be deleted",
-        "legal action",
-        "police complaint",
-        "arrest",
+        "suspended",
+        "suspend",
+        "blocked",
+        "deactivated",
+        "terminated",
+        "locked",
+        "disabled",
+        "closed",
         "penalty",
-        "fine",
-        "blocked permanently",
-        "lose access",
+        "legal action",
+        "fine"
     ]
 
     threat_matches = [
@@ -243,84 +109,244 @@ def analyze(text: str) -> dict:
     ]
 
     if threat_matches:
-        risk_score += min(25, len(threat_matches) * 8)
+        risk_score += min(30.0, len(threat_matches) * 12.0)
 
         evidence.append(
-            "Uses threats or fear to pressure the user."
+            f"Contains threatening account consequences: "
+            f"{', '.join(threat_matches)}."
         )
 
     # ---------------------------------------------------------
-    # 9. PERSONAL / FINANCIAL INFORMATION
+    # 3. ACCOUNT / IDENTITY / SECURITY
     # ---------------------------------------------------------
 
-    personal_info_keywords = [
-        "bank account",
-        "account number",
-        "card number",
-        "cvv",
-        "aadhaar",
-        "pan card",
-        "credit card",
-        "debit card",
-        "upi id",
-        "bank details",
+    security_keywords = [
+        "account",
+        "kyc",
+        "identity",
+        "verify",
+        "verification",
+        "security",
+        "login",
+        "sign in",
+        "bank",
+        "banking",
+        "payment"
     ]
 
-    personal_matches = [
-        word for word in personal_info_keywords
+    security_matches = [
+        word for word in security_keywords
         if word in text_lower
     ]
 
-    if personal_matches:
-        risk_score += 25
+    if security_matches:
+        risk_score += min(25.0, len(security_matches) * 5.0)
 
         evidence.append(
-            "Requests or references sensitive personal or financial information."
+            f"Requests or references account/security information: "
+            f"{', '.join(security_matches)}."
         )
 
     # ---------------------------------------------------------
-    # 10. SUSPICIOUS MONEY + JOB COMBINATION
+    # 4. CREDENTIAL / OTP / PASSWORD REQUESTS
     # ---------------------------------------------------------
 
-    if job_matches and money_matches:
-        risk_score += 20
+    credential_keywords = [
+        "password",
+        "passcode",
+        "otp",
+        "one time password",
+        "verification code",
+        "pin",
+        "cvv",
+        "card number",
+        "credit card",
+        "debit card"
+    ]
+
+    credential_matches = [
+        word for word in credential_keywords
+        if word in text_lower
+    ]
+
+    if credential_matches:
+        risk_score += min(35.0, len(credential_matches) * 15.0)
 
         evidence.append(
-            "Job-related offer combined with a payment request is a strong scam indicator."
+            f"Requests sensitive credentials or financial information: "
+            f"{', '.join(credential_matches)}."
         )
 
     # ---------------------------------------------------------
-    # 11. SUSPICIOUS REWARD + PAYMENT COMBINATION
+    # 5. PAYMENT / MONEY REQUEST
     # ---------------------------------------------------------
 
-    if reward_matches and money_matches:
-        risk_score += 20
+    payment_keywords = [
+        "pay",
+        "payment",
+        "transfer",
+        "send money",
+        "registration fee",
+        "processing fee",
+        "refund",
+        "prize",
+        "cash",
+        "upi"
+    ]
+
+    payment_matches = [
+        word for word in payment_keywords
+        if word in text_lower
+    ]
+
+    if payment_matches:
+        risk_score += min(25.0, len(payment_matches) * 8.0)
 
         evidence.append(
-            "Unexpected reward combined with a payment request is a strong scam indicator."
+            f"Contains payment or money-related language: "
+            f"{', '.join(payment_matches)}."
+        )
+
+    # ---------------------------------------------------------
+    # 6. LINK / CLICK REQUEST
+    # ---------------------------------------------------------
+
+    url_pattern = r"https?://[^\s]+|www\.[^\s]+"
+
+    urls = re.findall(url_pattern, text_lower)
+
+    click_keywords = [
+        "click",
+        "open the link",
+        "visit the link",
+        "use this link",
+        "follow this link",
+        "verify using this link"
+    ]
+
+    click_matches = [
+        word for word in click_keywords
+        if word in text_lower
+    ]
+
+    if urls:
+        risk_score += 10.0
+
+        evidence.append(
+            f"Message contains a link ({len(urls)} URL detected)."
+        )
+
+    if click_matches:
+        risk_score += min(20.0, len(click_matches) * 10.0)
+
+        evidence.append(
+            f"Encourages the user to follow a link: "
+            f"{', '.join(click_matches)}."
+        )
+
+    # ---------------------------------------------------------
+    # 7. AI MODEL SIGNAL
+    # ---------------------------------------------------------
+
+    pipe = get_pipeline()
+
+    if pipe:
+        try:
+            result = pipe(text[:512])[0]
+
+            label = result["label"]
+            confidence = result["score"]
+
+            evidence.append(
+                f"AI language model detected {label} sentiment "
+                f"with {confidence:.2%} confidence."
+            )
+
+            # Do NOT let sentiment dominate phishing detection.
+            # It is only an additional signal.
+            if label == "NEGATIVE" and confidence > 0.80:
+                risk_score += 10.0
+
+        except Exception as e:
+            logger.error(f"Error during AI text analysis: {e}")
+
+    else:
+        evidence.append(
+            "AI language model unavailable; using rule-based analysis."
+        )
+
+    # ---------------------------------------------------------
+    # 8. MULTIPLE PHISHING SIGNALS BONUS
+    # ---------------------------------------------------------
+
+    signal_groups = 0
+
+    if urgency_matches:
+        signal_groups += 1
+
+    if threat_matches:
+        signal_groups += 1
+
+    if security_matches:
+        signal_groups += 1
+
+    if credential_matches:
+        signal_groups += 1
+
+    if payment_matches:
+        signal_groups += 1
+
+    if urls or click_matches:
+        signal_groups += 1
+
+    # Multiple independent indicators are much more suspicious.
+    if signal_groups >= 4:
+        risk_score += 20.0
+
+        evidence.append(
+            "Multiple independent phishing indicators were detected."
+        )
+
+    elif signal_groups >= 3:
+        risk_score += 12.0
+
+        evidence.append(
+            "Several phishing indicators were detected together."
         )
 
     # ---------------------------------------------------------
     # FINAL SCORE
     # ---------------------------------------------------------
 
-    risk_score = min(100, risk_score)
+    risk_score = min(100.0, round(risk_score, 2))
 
-    if risk_score >= 70:
-        category = "High Risk"
-    elif risk_score >= 35:
-        category = "Suspicious"
-    else:
+    # ---------------------------------------------------------
+    # CATEGORY
+    # ---------------------------------------------------------
+
+    if risk_score <= 25:
         category = "Safe"
 
-    # If nothing suspicious was detected
+    elif risk_score <= 50:
+        category = "Suspicious"
+
+    elif risk_score <= 75:
+        category = "High Risk"
+
+    else:
+        category = "Critical"
+
+    # ---------------------------------------------------------
+    # SAFE MESSAGE
+    # ---------------------------------------------------------
+
     if not evidence:
         evidence.append(
-            "No major scam indicators were detected in the provided text."
+            "No significant phishing indicators were detected."
         )
 
     return {
-        "risk_score": round(float(risk_score), 2),
+        "risk_score": risk_score,
         "category": category,
-        "evidence": evidence,
+        "evidence": evidence
     }

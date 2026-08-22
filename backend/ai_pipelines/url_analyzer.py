@@ -1,196 +1,174 @@
 import urllib.parse
 import re
 import logging
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
 
+def extract_url(text: str) -> str | None:
+    """
+    Extract the first HTTP/HTTPS URL from a piece of text.
+    """
+
+    if not text:
+        return None
+
+    url_pattern = r'https?://[^\s<>"\']+'
+
+    match = re.search(url_pattern, text)
+
+    if not match:
+        return None
+
+    url = match.group(0).rstrip(".,!?;:)")
+
+    return url
+
+
 def analyze(url_string: str) -> dict:
     """
-    Analyze a URL for common phishing and scam indicators.
+    Analyze a URL for phishing/scam indicators.
 
-    Returns:
-        risk_score: 0-100
-        category: Safe / Suspicious / High Risk
-        evidence: list of explanations
+    Important:
+    This function expects ONLY a URL.
+    If a message contains a URL, extract it first using extract_url().
     """
 
-    if not url_string or not url_string.strip():
+    evidence = []
+    risk_score = 0.0
+
+    if not url_string:
         return {
             "risk_score": 0.0,
             "category": "Safe",
             "evidence": ["No URL provided."]
         }
 
-    original_url = url_string.strip()
+    # ---------------------------------------
+    # Clean URL
+    # ---------------------------------------
 
-    # ---------------------------------------------------------
-    # 1. NORMALIZE URL
-    # ---------------------------------------------------------
+    url_string = url_string.strip()
 
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", original_url):
-        original_url = "https://" + original_url
+    if not url_string.startswith(("http://", "https://")):
+        url_string = "http://" + url_string
 
     try:
-        parsed = urllib.parse.urlparse(original_url)
+        parsed_url = urllib.parse.urlparse(url_string)
 
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return {
-                "risk_score": 80.0,
-                "category": "High Risk",
-                "evidence": [
-                    "The provided URL has an invalid or malformed structure."
-                ]
-            }
-
-        domain = parsed.hostname.lower() if parsed.hostname else ""
+        domain = parsed_url.netloc.lower()
+        path = parsed_url.path.lower()
 
         if not domain:
             return {
-                "risk_score": 80.0,
+                "risk_score": 70.0,
                 "category": "High Risk",
-                "evidence": [
-                    "Unable to identify a valid domain from the URL."
-                ]
+                "evidence": ["Invalid URL: no valid domain detected."]
             }
 
-        risk_score = 0
-        evidence = []
+        # Remove username/password if present
+        if "@" in domain:
+            domain = domain.split("@")[-1]
 
-        # -----------------------------------------------------
-        # 2. HTTP / HTTPS
-        # -----------------------------------------------------
+        # Remove port
+        domain = domain.split(":")[0]
 
-        if parsed.scheme == "http":
+        # =======================================
+        # 1. HTTPS CHECK
+        # =======================================
+
+        if parsed_url.scheme != "https":
             risk_score += 20
 
             evidence.append(
                 "URL uses HTTP instead of HTTPS, so the connection is not encrypted."
             )
 
-        # HTTPS itself should NOT increase risk.
+        # =======================================
+        # 2. SUSPICIOUS DOMAIN KEYWORDS
+        # =======================================
 
-        # -----------------------------------------------------
-        # 3. SUSPICIOUS PHISHING KEYWORDS
-        # -----------------------------------------------------
-
-        suspicious_keywords = [
+        suspicious_domain_keywords = [
             "login",
-            "signin",
-            "sign-in",
-            "verify",
-            "verification",
-            "account",
             "secure",
-            "security",
-            "update",
-            "confirm",
-            "password",
+            "account",
             "banking",
+            "verify",
+            "update",
+            "kyc",
             "wallet",
             "payment",
-            "billing",
-            "recover",
-            "unlock",
-            "suspended",
-            "limited",
-            "claim",
-            "reward",
-            "winner",
+            "password",
+            "signin",
+            "confirm",
         ]
 
-        keyword_matches = [
+        domain_matches = [
             keyword
-            for keyword in suspicious_keywords
+            for keyword in suspicious_domain_keywords
             if keyword in domain
         ]
 
-        if keyword_matches:
-            points = min(30, len(keyword_matches) * 10)
-            risk_score += points
+        if domain_matches:
+            risk_score += min(30, len(domain_matches) * 10)
 
             evidence.append(
                 "Domain contains phishing-related keywords: "
-                + ", ".join(keyword_matches)
+                + ", ".join(domain_matches)
                 + "."
             )
 
-        # -----------------------------------------------------
-        # 4. MULTIPLE HYPHENS
-        # -----------------------------------------------------
+        # =======================================
+        # 3. MULTIPLE HYPHENS
+        # =======================================
 
         hyphen_count = domain.count("-")
 
-        if hyphen_count >= 3:
+        if hyphen_count >= 2:
             risk_score += 15
 
             evidence.append(
                 "Domain contains multiple hyphens, which can be used in deceptive domains."
             )
 
-        # -----------------------------------------------------
-        # 5. MANY SUBDOMAINS
-        # -----------------------------------------------------
-
-        subdomain_parts = domain.split(".")
-
-        if len(subdomain_parts) >= 4:
-            risk_score += 10
-
-            evidence.append(
-                "URL contains an unusually large number of subdomain levels."
-            )
-
-        # -----------------------------------------------------
-        # 6. IP ADDRESS INSTEAD OF DOMAIN
-        # -----------------------------------------------------
-
-        ip_pattern = r"^(?:\d{1,3}\.){3}\d{1,3}$"
-
-        if re.match(ip_pattern, domain):
-            risk_score += 25
-
-            evidence.append(
-                "URL uses a raw IP address instead of a normal domain name."
-            )
-
-        # -----------------------------------------------------
-        # 7. LONG NUMBER SEQUENCES
-        # -----------------------------------------------------
+        # =======================================
+        # 4. LONG NUMERIC SEQUENCE
+        # =======================================
 
         if re.search(r"\d{5,}", domain):
             risk_score += 15
 
             evidence.append(
-                "Domain contains a long sequence of numbers, which can be suspicious."
+                "Domain contains a long sequence of numbers, which is suspicious."
             )
 
-        # -----------------------------------------------------
-        # 8. SUSPICIOUS URL PATH
-        # -----------------------------------------------------
+        # =======================================
+        # 5. SUSPICIOUS URL PATH
+        # =======================================
 
         suspicious_path_keywords = [
             "login",
             "signin",
             "verify",
             "account",
-            "password",
-            "payment",
-            "wallet",
             "update",
             "confirm",
-            "secure",
-            "bank",
+            "password",
+            "payment",
+            "banking",
+            "kyc",
+            "security",
         ]
 
         path_matches = [
             keyword
             for keyword in suspicious_path_keywords
-            if keyword in parsed.path.lower()
+            if keyword in path
         ]
 
         if path_matches:
-            risk_score += min(20, len(path_matches) * 7)
+            risk_score += min(25, len(path_matches) * 8)
 
             evidence.append(
                 "URL path contains sensitive-action keywords: "
@@ -198,102 +176,115 @@ def analyze(url_string: str) -> dict:
                 + "."
             )
 
-        # -----------------------------------------------------
-        # 9. @ SYMBOL
-        # -----------------------------------------------------
+        # =======================================
+        # 6. IP ADDRESS INSTEAD OF DOMAIN
+        # =======================================
 
-        if "@" in parsed.netloc:
-            risk_score += 30
-
-            evidence.append(
-                "URL contains an '@' symbol in the network location, "
-                "which can be used to disguise the actual destination."
-            )
-
-        # -----------------------------------------------------
-        # 10. EXCESSIVELY LONG URL
-        # -----------------------------------------------------
-
-        if len(original_url) > 150:
-            risk_score += 10
+        if re.fullmatch(
+            r"\d{1,3}(\.\d{1,3}){3}",
+            domain
+        ):
+            risk_score += 25
 
             evidence.append(
-                "URL is unusually long and may contain obfuscated parameters."
+                "URL uses a raw IP address instead of a normal domain name."
             )
 
-        # -----------------------------------------------------
-        # 11. SUSPICIOUS QUERY PARAMETERS
-        # -----------------------------------------------------
+        # =======================================
+        # 7. WHOIS / DOMAIN AGE
+        # =======================================
 
-        query_lower = parsed.query.lower()
+        try:
+            import whois
 
-        suspicious_query_words = [
-            "redirect",
-            "return",
-            "token",
-            "password",
-            "session",
-            "verify",
-            "login",
-        ]
+            w = whois.whois(domain)
 
-        query_matches = [
-            keyword
-            for keyword in suspicious_query_words
-            if keyword in query_lower
-        ]
+            creation_date = w.creation_date
 
-        if query_matches:
-            risk_score += min(15, len(query_matches) * 5)
+            if creation_date:
 
+                if isinstance(creation_date, list):
+                    creation_date = creation_date[0]
+
+                if isinstance(creation_date, datetime):
+
+                    age_days = (
+                        datetime.now() - creation_date
+                    ).days
+
+                    if age_days < 30:
+                        risk_score += 25
+
+                        evidence.append(
+                            f"Domain is very new ({age_days} days old), "
+                            "which can be a phishing indicator."
+                        )
+
+                    elif age_days < 180:
+                        risk_score += 10
+
+                        evidence.append(
+                            f"Domain is relatively new ({age_days} days old)."
+                        )
+
+        except Exception as e:
+
+            logger.warning(
+                f"WHOIS lookup failed for {domain}: {e}"
+            )
+
+            # Don't treat WHOIS failure itself as strong evidence.
             evidence.append(
-                "URL contains potentially sensitive or redirect-related parameters."
+                "WHOIS information could not be verified."
             )
 
-        # -----------------------------------------------------
-        # 12. RESERVED EXAMPLE DOMAINS
-        # -----------------------------------------------------
-
-        if domain == "example.com" or domain.endswith(".example.com"):
-            evidence.append(
-                "This is a reserved example domain, so external reputation "
-                "checks are not meaningful for this URL."
-            )
-
-        # -----------------------------------------------------
+        # =======================================
         # FINAL SCORE
-        # -----------------------------------------------------
+        # =======================================
 
-        risk_score = min(100, risk_score)
+        risk_score = min(100.0, risk_score)
 
-        if risk_score >= 70:
-            category = "High Risk"
+        # =======================================
+        # CATEGORY
+        # =======================================
 
-        elif risk_score >= 35:
+        if risk_score <= 25:
+            category = "Safe"
+
+        elif risk_score <= 50:
             category = "Suspicious"
 
+        elif risk_score <= 75:
+            category = "High Risk"
+
         else:
-            category = "Safe"
+            category = "Critical"
+
+        # =======================================
+        # DEFAULT EVIDENCE
+        # =======================================
 
         if not evidence:
             evidence.append(
-                "No major phishing indicators were detected in the URL structure."
+                "No major structural phishing indicators were detected in the URL."
             )
 
         return {
-            "risk_score": round(float(risk_score), 2),
+            "risk_score": round(risk_score, 2),
             "category": category,
             "evidence": evidence,
         }
 
     except Exception as e:
 
-        logger.error(f"URL analysis failed: {e}")
+        logger.error(
+            f"URL analysis failed: {e}"
+        )
 
         return {
-            "risk_score": 80.0,
+            "risk_score": 70.0,
             "category": "High Risk",
             "evidence": [
-                "The URL could not be safely parsed and should be treated with caution."
+                "URL could not be safely parsed."
             ],
         }
